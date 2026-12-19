@@ -7,7 +7,7 @@
 //! | `PATCH /v1/machines/{id}` `{name}`               | session token, admin; audited (M2B-013 rename) |
 //! | `DELETE /v1/machines/{id}`                       | session token, admin; audited                |
 //! | `GET /v1/machines/{id}/tunnel` (WebSocket)       | `Bearer <machine credential>`, checked by the Machine DO |
-//! | `POST /v1/workspaces/{id}/runner` `{image, instance?, sleep_after_ms?}` | session token, admin; audited: starts the sandbox runner with a new short-lived credential (M1A-016) |
+//! | `POST /v1/workspaces/{id}/runner` `{image?, instance?, sleep_after_ms?}` | session token, admin; audited: starts the sandbox runner with a new short-lived credential (M1A-016) |
 //! | `DELETE /v1/workspaces/{id}/runner`              | session token, admin; audited: stops it and revokes its credential |
 //! | `POST /v1/workspaces/{id}/runner/wake`           | session token, admin; audited: wakes a sleeping workspace with a new credential, keeping the runner's resume token (M0-011) |
 //! | `GET /v1/connect/{target}` (WebSocket)           | `Bearer <caller machine credential>`, same person's machines; audited (connect.md) |
@@ -250,11 +250,11 @@ async fn runner_action(
     let now_ms = worker::Date::now().as_millis();
     match action {
         RunnerAction::Start => {
+            // No image: the org's default version.
             let image = body
                 .get("image")
                 .and_then(Value::as_str)
-                .filter(|image| !image.is_empty())
-                .ok_or_else(|| ApiError::invalid_request("image is required"))?;
+                .filter(|image| !image.is_empty());
             let instance = match body.get("instance") {
                 None | Some(Value::Null) => None,
                 Some(value) => Some(
@@ -312,7 +312,7 @@ async fn runner_action(
 
 /// The runner routes (M1A-016, M0-011), one handler for all three so the Worker carries one:
 ///
-/// - `POST /v1/workspaces/{id}/runner` `{image, instance?, sleep_after_ms?}` starts the
+/// - `POST /v1/workspaces/{id}/runner` `{image?, instance?, sleep_after_ms?}` starts the
 ///   workspace with `sm --host sandbox` as its main process and a new short-lived machine
 ///   credential;
 /// - `POST /v1/workspaces/{id}/runner/wake` wakes a workspace that went to sleep when idle: its

@@ -25,7 +25,7 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, params_from_iter};
 use serde_json::{Value, json};
 
-const IMAGE: &str = "workspace";
+const IMAGE: Option<&str> = Some("workspace");
 const NOW: u64 = 1_800_000_000_000;
 
 /// A [`Db`] over an in-memory SQLite with every migration applied in order.
@@ -207,10 +207,12 @@ impl SandboxMachines for Machines {
     }
 }
 
-/// A workspace whose start can be made to fail.
+/// A workspace whose start can be made to fail, or to refuse its image as the Workspace Worker
+/// refuses one it cannot resolve.
 struct Workspace {
     inner: FakeWorkspace,
     fail_start: bool,
+    refuse_image: bool,
 }
 
 impl WorkspaceControl for Workspace {
@@ -218,6 +220,12 @@ impl WorkspaceControl for Workspace {
         &self,
         req: hub::workspace_do::StartRequest,
     ) -> Result<hub::workspace_do::StartResponse, hub::workspace_do::WorkspaceError> {
+        if self.refuse_image {
+            return Err(hub::workspace_do::WorkspaceError::new(
+                hub::workspace_do::ErrorCode::InvalidArgument,
+                format!("image {:?} is not a configured image", req.image),
+            ));
+        }
         if self.fail_start {
             return Err(hub::workspace_do::WorkspaceError::new(
                 hub::workspace_do::ErrorCode::SandboxError,
@@ -298,6 +306,7 @@ fn workspace() -> Workspace {
     Workspace {
         inner: FakeWorkspace::new(),
         fail_start: false,
+        refuse_image: false,
     }
 }
 
@@ -791,4 +800,108 @@ fn each_org_has_its_own_workspace_object() {
         workspace_object("org_b", "ws_1")
     );
     assert_eq!(workspace_object("org_a", "ws_1"), "org_a:ws_1");
+}
+
+// ---- the image a start asks for (registered versions, M4-001) ---------------------------------
+
+const DIGEST: &str = "sha256:cacae1adc9b99a95a1637def02c3a0d0767830fab1a18e942848abbaa587b6c3";
+
+fn register_version(db: &Fake, tag: &str, digest: &str, is_default: bool) {
+    block_on(db.execute(
+        "INSERT INTO image_versions (org_id, tag, digest, sbom_r2_key, is_default) \
+         VALUES ('org_acme', ?, ?, 'sbom/x.json', ?)",
+        &[tag.into(), digest.into(), i64::from(is_default).into()],
+    ))
+    .unwrap();
+}
+
+fn start_with(db: &Fake, ws: &Workspace, image: Option<&str>) -> Result<Value, ApiError> {
+    block_on(start_runner(
+        db,
+        &Machines::default(),
+        ws,
+        &owner(),
+        "ws_1",
+        image,
+        None,
+        None,
+        NOW,
+        "r",
+    ))
+    .map(|started| started.to_json())
+}
+
+#[test]
+fn a_registered_tag_starts_its_digest() {
+    let db = seeded();
+    register_version(&db, "2026.12.18-2842901c91ad", DIGEST, true);
+    let ws = workspace();
+    let answer = start_with(&db, &ws, Some("2026.12.18-2842901c91ad")).expect("start");
+    // The Workspace Worker pins the digest to the image CI pushed; the tag itself would not start.
+    assert_eq!(answer["image"], DIGEST);
+}
+
+#[test]
+fn no_image_starts_the_default_version() {
+    let db = seeded();
+    register_version(&db, "old", &format!("sha256:{}", "0".repeat(64)), false);
+    register_version(&db, "new", DIGEST, true);
+    let ws = workspace();
+    assert_eq!(start_with(&db, &ws, None).expect("start")["image"], DIGEST);
+}
+
+#[test]
+fn no_image_and_no_default_is_refused_before_anything_starts() {
+    let db = seeded();
+    let ws = workspace();
+    let error = start_with(&db, &ws, None).unwrap_err();
+    assert_eq!(error.status, 400);
+    assert!(
+        error.message.contains("no default image"),
+        "{}",
+        error.message
+    );
+    assert_eq!(ws.inner.starts(), 0);
+    let machine_id = sandbox_machine_id("org_acme", "ws_1");
+    let rows = block_on(db.query(
+        "SELECT id FROM machines WHERE id = ?",
+        &[machine_id.as_str().into()],
+    ))
+    .unwrap();
+    assert!(rows.is_empty());
+}
+
+#[test]
+fn an_unregistered_name_goes_to_the_workspace_unchanged() {
+    let db = seeded();
+    register_version(&db, "2026.12.18-2842901c91ad", DIGEST, true);
+    let ws = workspace();
+    // `workspace` is a key of the Worker's image map, not a registered version.
+    let answer = start_with(&db, &ws, Some("workspace")).expect("start");
+    assert_eq!(answer["image"], "workspace");
+}
+
+#[test]
+fn a_start_the_workspace_refuses_is_a_4xx_and_revokes_the_credential() {
+    let db = seeded();
+    let machines = Machines::default();
+    let mut ws = workspace();
+    ws.refuse_image = true;
+    let error = block_on(start_runner(
+        &db,
+        &machines,
+        &ws,
+        &owner(),
+        "ws_1",
+        Some("2026.12.18-unknown"),
+        None,
+        None,
+        NOW,
+        "r",
+    ))
+    .unwrap_err();
+    assert_eq!(error.status, 400);
+    assert_eq!(error.code, "invalid_argument");
+    let machine_id = sandbox_machine_id("org_acme", "ws_1");
+    assert!(!machine_row(&db, &machine_id)["revoked_at"].is_null());
 }

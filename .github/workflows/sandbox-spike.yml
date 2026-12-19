@@ -13,6 +13,9 @@ name: sandbox-spike
 #      it into a second sandbox, into a third on the `workspace-next` image, and snapshot it;
 #    - `sandbox-lifecycle` (M0-011): start with `sleep_after_s`, keep it awake with touches, let
 #      it sleep when idle (backup + stop), wake it, and check its files came back;
+#    - `image-probe`: which image references a start accepts and that a failed container start
+#      fails the start (workers/workspace/scripts/image-probe.sh; needs the `digest` input, the
+#      digest of an image in the account's sm-workspace repository);
 # 4. always deletes `sm-workspace-preview` afterwards, so no container or URL is left behind.
 #
 # The JSON goes to the job summary and an artifact named after the spike; docs/spikes/<spike>.md
@@ -24,7 +27,7 @@ on:
       spike:
         description: 'Spike to run'
         type: choice
-        options: [sandbox-smoke, sandbox-fork, sandbox-lifecycle]
+        options: [sandbox-smoke, sandbox-fork, sandbox-lifecycle, image-probe]
         default: sandbox-smoke
       runs:
         description: 'Workspaces to start (1-20)'
@@ -38,6 +41,9 @@ on:
       sleep_after_s:
         description: 'sandbox-lifecycle only: idle seconds before the workspace sleeps (10-600)'
         default: '30'
+      digest:
+        description: 'image-probe only: digest (sha256:...) of an image pushed to sm-workspace'
+        default: ''
 
 # Never two spikes at once (they share the preview script name).
 concurrency:
@@ -65,10 +71,12 @@ jobs:
           INSTANCE: ${{ inputs.instance }}
           SIZE_MB: ${{ inputs.size_mb }}
           SLEEP_AFTER_S: ${{ inputs.sleep_after_s }}
+          DIGEST: ${{ inputs.digest }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          case "$SPIKE" in sandbox-smoke|sandbox-fork|sandbox-lifecycle) ;; *) echo "bad spike"; exit 1;; esac
+          case "$SPIKE" in sandbox-smoke|sandbox-fork|sandbox-lifecycle|image-probe) ;; *) echo "bad spike"; exit 1;; esac
+          [ "$SPIKE" != image-probe ] || [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "image-probe needs digest sha256:<64 hex>"; exit 1; }
           [[ "$SLEEP_AFTER_S" =~ ^[0-9]+$ ]] && (( SLEEP_AFTER_S >= 10 && SLEEP_AFTER_S <= 600 )) || { echo "sleep_after_s must be 10-600"; exit 1; }
           [[ "$SIZE_MB" =~ ^[0-9]+$ ]] && (( SIZE_MB >= 1 && SIZE_MB <= 4096 )) || { echo "size_mb must be 1-4096"; exit 1; }
           [[ "$RUNS" =~ ^[0-9]+$ ]] && (( RUNS >= 1 && RUNS <= 20 )) || { echo "runs must be 1-20"; exit 1; }
@@ -110,7 +118,11 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SPIKE: ${{ inputs.spike }}
+          DIGEST: ${{ inputs.digest }}
         run: |
+          # image-probe: deploy the digest's image version as the hub's registered versions are.
+          if [ "$SPIKE" = image-probe ]; then ./scripts/add-image-digests.sh preview "$DIGEST"; fi
           rc=0
           npx --no-install wrangler deploy --env preview >"$RUNNER_TEMP/deploy.log" 2>&1 || rc=$?
           grep -v 'workers.dev' "$RUNNER_TEMP/deploy.log" || true
@@ -143,9 +155,15 @@ jobs:
           INSTANCE: ${{ inputs.instance }}
           SIZE_MB: ${{ inputs.size_mb }}
           SLEEP_AFTER_S: ${{ inputs.sleep_after_s }}
+          DIGEST: ${{ inputs.digest }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -o pipefail
           export SM_SPIKE_URL=$(cat "$RUNNER_TEMP/spike-url") SM_SPIKE_TOKEN=$(cat "$RUNNER_TEMP/spike-token")
+          if [ "$SPIKE" = image-probe ]; then
+            bash workers/workspace/scripts/image-probe.sh | tee "$RUNNER_TEMP/spike.json"
+            exit
+          fi
           if [ "$SPIKE" = sandbox-fork ]; then
             args=(--size-mb "$SIZE_MB")
           elif [ "$SPIKE" = sandbox-lifecycle ]; then

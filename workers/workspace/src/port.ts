@@ -4,7 +4,7 @@
 
 import type { BackupHandle, InstanceType, StartMode } from "./types";
 
-export type PortErrorCode = "not_found" | "sandbox_error" | "invalid_state";
+export type PortErrorCode = "not_found" | "sandbox_error" | "invalid_state" | "invalid_argument";
 
 export class SandboxPortError extends Error {
   readonly code: PortErrorCode;

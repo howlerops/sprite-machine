@@ -195,7 +195,7 @@ export class WorkspaceCore {
     } catch (e) {
       if (e instanceof ArgError) return { ok: false, error: { code: e.code, message: e.message } };
       if (e instanceof SandboxPortError) {
-        const code: ErrorCode = e.code === "not_found" ? "not_found" : e.code === "invalid_state" ? "invalid_state" : "sandbox_error";
+        const code: ErrorCode = e.code === "sandbox_error" ? "sandbox_error" : e.code;
         return { ok: false, error: { code, message: e.message } };
       }
       return { ok: false, error: { code: "internal", message: e instanceof Error ? e.message : String(e) } };

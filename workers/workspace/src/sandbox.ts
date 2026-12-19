@@ -25,6 +25,47 @@ export interface CloudflareSandboxDeps {
    * container to it, so the runner can dial the hub with egress off (M1A-016).
    */
   hub?: Fetcher;
+  /** How long a start waits for the container to come up or fail (default `START_WAIT_MS`). */
+  startWaitMs?: number;
+}
+
+/** How long a start waits for the container to report started or failed before it answers. */
+export const START_WAIT_MS = 60_000;
+
+const DIGEST = /^sha256:[0-9a-f]{64}$/;
+const PINNED = /^registry\.cloudflare\.com\/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$/;
+
+/**
+ * The reference `ctx.container.start({image})` gets for the image a start asks for. The contract
+ * (the hub sends one of these; docs/spikes/sandbox-lifecycle.md, "Image references"):
+ *
+ * - a name from wrangler's `images` map (`workspace`): that digest-pinned image;
+ * - `sha256:<64 hex>`, the digest of an image version registered in the hub (M4-001; the hub
+ *   resolves the tag): the image-map reference pinned at that digest. The runtime only starts
+ *   registry images that were prepared for this Worker's container application, which wrangler
+ *   does for the images in the map at deploy, so a registered version must be deployed with the
+ *   Worker (scripts/add-image-digests.sh, the WORKSPACE_IMAGE_DIGESTS repo variable);
+ * - a full `registry.cloudflare.com/<account>/<repo>@sha256:<64 hex>`: unchanged.
+ *
+ * Anything else is refused up front (`invalid_argument`): the runtime reports a bad reference
+ * only after `start()` has returned.
+ */
+export function resolveImage(images: Record<string, string>, image: string): string {
+  if (Object.hasOwn(images, image)) return images[image] as string;
+  if (PINNED.test(image)) return image;
+  if (DIGEST.test(image)) {
+    const ref = Object.values(images).find((r) => r.endsWith(`@${image}`));
+    if (ref) return ref;
+    throw new SandboxPortError(
+      "invalid_argument",
+      `image version ${image} is not deployed with the Workspace Worker (add it to WORKSPACE_IMAGE_DIGESTS and redeploy)`,
+    );
+  }
+  const names = Object.keys(images).join(", ") || "none";
+  throw new SandboxPortError(
+    "invalid_argument",
+    `image ${JSON.stringify(image)} is not a configured image (${names}), a registered image version or a digest-pinned reference`,
+  );
 }
 
 function toPortError(err: unknown): SandboxPortError {
@@ -45,11 +86,13 @@ export class CloudflareSandbox implements SandboxPort {
   readonly #c: Container;
   readonly #backup: DirectoryBackup;
   readonly #hub: Fetcher | undefined;
+  readonly #startWaitMs: number;
   readonly #dec = new TextDecoder();
 
   constructor(deps: CloudflareSandboxDeps) {
     this.#c = deps.container;
     this.#hub = deps.hub;
+    this.#startWaitMs = deps.startWaitMs ?? START_WAIT_MS;
     this.#backup = new DirectoryBackup(deps.container, deps.gateway, {
       binding: deps.backupBinding,
       prefix: deps.backupPrefix,
@@ -60,6 +103,44 @@ export class CloudflareSandbox implements SandboxPort {
     return this.#c.running;
   }
 
+  /**
+   * `start()` returns once it has checked its options; a container that then fails to start (a
+   * bad image reference, a pull error) shows only in `monitor()`. So wait until `exec` runs in it
+   * (exec waits for startup) or `monitor()` settles (it failed or exited), at most `startWaitMs`:
+   * a start still going after that counts as started, a container that stopped does not.
+   */
+  async #started(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const exited = this.#c.monitor().then(
+      () => Promise.reject(new SandboxPortError("sandbox_error", "the container exited while starting")),
+      (e: unknown) =>
+        Promise.reject(new SandboxPortError("sandbox_error", `the container failed to start: ${toPortError(e).message}`)),
+    );
+    // Both settle later too (monitor() when the container stops): never unhandled.
+    exited.catch(() => undefined);
+    const ready = this.#c.exec(["true"]).then((p) => p.output());
+    ready.catch(() => undefined);
+    const waited = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, this.#startWaitMs);
+    });
+    let failure: unknown;
+    try {
+      await Promise.race([exited, ready, waited]);
+    } catch (e) {
+      // An exec that failed because the container did: report the container's error if it is in.
+      failure = await Promise.race([exited, Promise.resolve()]).then(
+        () => e,
+        (err: unknown) => err,
+      );
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+    if (failure === undefined && this.#c.running) return;
+    // Never leave a half-started container behind a failed start.
+    if (this.#c.running) await this.#c.destroy().catch(() => undefined);
+    throw failure ?? new SandboxPortError("sandbox_error", "the container stopped while starting");
+  }
+
   /** Intercepts last only as long as the container, so each start registers them again. */
   async #routeHub(): Promise<void> {
     if (this.#hub) await this.#c.interceptOutboundHttp(HUB_INTERNAL_HOST, this.#hub);
@@ -67,10 +148,8 @@ export class CloudflareSandbox implements SandboxPort {
 
   async start(opts: { image: string; instance: InstanceType; mode: StartMode; env?: Record<string, string> }): Promise<void> {
     try {
+      const image = resolveImage(this.#c.images ?? {}, opts.image);
       await this.#routeHub();
-      // A name from wrangler's `images` map (env.production: `workspace`) starts that
-      // digest-pinned image; anything else is passed through as a reference.
-      const image = Object.hasOwn(this.#c.images ?? {}, opts.image) ? this.#c.images[opts.image] : opts.image;
       // Egress is off: only hub.internal (above) resolves until the outbound handler allows more.
       // The env is the hub's short-lived machine credential and where to dial, nothing longer-lived.
       // `idle` swaps the runner for `sleep infinity` (see StartMode); `runner` keeps the CMD.
@@ -81,6 +160,7 @@ export class CloudflareSandbox implements SandboxPort {
         ...(opts.env ? { env: opts.env } : {}),
         ...(opts.mode === "idle" ? { entrypoint: [...IDLE_ENTRYPOINT] } : {}),
       });
+      await this.#started();
     } catch (e) {
       throw toPortError(e);
     }
@@ -102,6 +182,7 @@ export class CloudflareSandbox implements SandboxPort {
         ...(opts.env ? { env: opts.env } : {}),
         ...(opts.mode === "idle" ? { entrypoint: [...IDLE_ENTRYPOINT] } : {}),
       });
+      await this.#started();
     } catch (e) {
       throw toPortError(e);
     }

@@ -226,12 +226,35 @@ fn check_admin(caller: &Principal, workspace_id: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// The image a runner start asks the Workspace DO for. A tag registered in the org's image
+/// versions (M4-001) goes as its digest (`sha256:…`), which the Workspace Worker pins to the
+/// image CI pushed (`workers/workspace/src/sandbox.ts`, `resolveImage`); no image is the org's
+/// default version. Anything else (a name in the Worker's image map, such as `workspace`) goes
+/// unchanged, and the Worker refuses what it cannot resolve (`400 invalid_argument`).
+async fn runner_image(db: &impl Db, org_id: &str, image: Option<&str>) -> Result<String, ApiError> {
+    let version = match image {
+        Some(tag) => crate::images::find(db, org_id, tag).await?,
+        None => Some(
+            crate::images::default_version(db, org_id)
+                .await?
+                .ok_or_else(|| {
+                    ApiError::invalid_request("image is required: the org has no default image")
+                })?,
+        ),
+    };
+    Ok(match version {
+        Some(version) => version["digest"].as_str().unwrap_or_default().to_owned(),
+        None => image.unwrap_or_default().to_owned(),
+    })
+}
+
 /// Starts `workspace_id` with the runner as its main process: mints a new credential for the
 /// workspace's sandbox machine (creating its `machines` row, kind `sandbox`, on first use),
 /// gives the Machine DO its hash with an expiry, and starts the container with the credential
 /// in `env`. `sleep_after_ms` is how long the workspace may sit idle before it sleeps (M0-011;
-/// `None` is the DO's default, 0 never sleeps). If the start fails, the new credential is
-/// revoked at once. Admin only.
+/// `None` is the DO's default, 0 never sleeps). `image` is a registered tag, a name in the
+/// Workspace Worker's image map, or `None` for the org's default ([`runner_image`]). If the start
+/// fails, the new credential is revoked at once. Admin only.
 #[allow(clippy::too_many_arguments)]
 pub async fn start_runner(
     db: &impl Db,
@@ -239,13 +262,14 @@ pub async fn start_runner(
     workspace: &impl WorkspaceControl,
     caller: &Principal,
     workspace_id: &str,
-    image: &str,
+    image: Option<&str>,
     instance: Option<InstanceType>,
     sleep_after_ms: Option<u64>,
     now_ms: u64,
     request_id: &str,
 ) -> Result<RunnerStart, ApiError> {
     check_admin(caller, workspace_id)?;
+    let image = runner_image(db, &caller.org_id, image).await?;
     let machine_id = sandbox_machine_id(&caller.org_id, workspace_id);
     audit::record(
         db,
@@ -255,13 +279,13 @@ pub async fn start_runner(
             "machine",
             &machine_id,
             request_id,
-            json!({ "workspace_id": workspace_id, "image": image }),
+            json!({ "workspace_id": workspace_id, "image": &image }),
         ),
     )
     .await?;
     let issued = issue(db, machines, caller, workspace_id, now_ms, false).await?;
     let request = StartRequest {
-        image: image.to_owned(),
+        image,
         instance,
         mode: Some(StartMode::Runner),
         env: Some(runner_env(&issued.machine_id, &issued.credential)),

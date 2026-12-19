@@ -593,13 +593,14 @@ items:
     milestone: M0
     phase: P4
     owner: human
-    status: "blocked"
-    blocked_on: 'human: a run from Jacob''s Mac with his owner session (the steps are on M0-011b)'
+    status: done
+    blocked_on: null
+    evidence: 'Live check on the production hub 2026-12-19 from Jacob''s Mac (scripts/live-hub-check.sh, image `workspace` = main 2842901): start 200 in 1.07 s, online 23.2 s after the start call (kind sandbox), asleep ~30 s after start (sleep_after_ms 30000), wake 200 in 1.52 s (2 directories restored, DO wake 740 ms), online again 1.87 s after the wake call with the same machine id, stop 200 in 1.11 s and the machine revoked. docs/spikes/sandbox-lifecycle.md (Live hub check).'
     deps: [M0-011, M1A-016]
     acceptance:
       - 'On the production hub: POST /v1/workspaces/{id}/runner starts a sandbox runner whose machine goes online; after it sleeps, POST /v1/workspaces/{id}/runner/wake brings it back and the runner resumes its tunnel (hello with the kept resume token) and its machine is online again; DELETE stops it'
     verify: []
-    howto: 'Run from your Mac (one run covers M1A-016b too; about 5 minutes of standard-2 container time). HUB is the repo variable HUB_URL. Keep every token in a shell variable and never print or paste it. 1) Owner session: if the hub has never been set up, POST $HUB/v1/auth/bootstrap with header authorization: Bearer <your BOOTSTRAP_OWNER_TOKEN> and body {"org_name":"Howlerops","user_name":"Jacob"}; the answer''s token is your owner session (it works once; a 409 means it was done before, so use the owner session from then). 2) Start: POST $HUB/v1/workspaces/ws-live-1/runner with authorization: Bearer <session> and body {"image":"workspace","instance":"standard-2","sleep_after_ms":60000}; note machine_id and that the answer holds no credential. 3) Online: poll GET $HUB/v1/machines every 5 s for up to 3 minutes until that machine shows kind sandbox and presence.state online (M1A-016b). 4) Sleep: send nothing; within about 2 minutes its presence goes offline. 5) Wake: POST $HUB/v1/workspaces/ws-live-1/runner/wake (no body); poll GET /v1/machines until it is online again, which shows the runner kept its resume token across the sleep (M0-011b). 6) Stop: DELETE $HUB/v1/workspaces/ws-live-1/runner; the answer revokes the credential and the machine goes offline. Report the times for steps 3 to 5 and any error answer.'
+    howto: 'From your Mac, signed in with `sm ui login` as an org owner or admin (or with SM_SESSION_TOKEN set, on any OS): `HUB=<hub URL> scripts/live-hub-check.sh` (IMAGE=workspace for the Workspace Worker''s own image; unset for the org''s default version). About 2 minutes of container time; it prints each step''s time and PASS, and stops the workspace on the way out. docs/spikes/sandbox-lifecycle.md (Live hub check).'
 
   - id: M0-012
     title: 'Provide model credentials as a Sprites connector'
@@ -1358,12 +1359,13 @@ items:
     phase: P4
     owner: human
     status: "blocked"
-    blocked_on: 'human: a run from Jacob''s Mac with his owner session (the steps are on M0-011b)'
+    blocked_on: 'human: after PR fix/runner-registered-image is merged: set the repo variable WORKSPACE_IMAGE_DIGESTS to sha256:cacae1adc9b99a95a1637def02c3a0d0767830fab1a18e942848abbaa587b6c3 (the registered 2026.12.18-2842901c91ad), let deploy-hub and deploy-workspace deploy, then re-run scripts/live-hub-check.sh with IMAGE unset (the org default)'
     deps: [M1A-016]
     acceptance:
       - 'On the production hub: POST /v1/workspaces/{id}/runner with the registered workspace image starts the sandbox, its machine shows online with kind sandbox, and DELETE stops it and revokes the credential'
     verify: []
-    howto: 'Covered by the M0-011b run from your Mac (step 3).'
+    evidence: 'Live check 2026-12-19 from Jacob''s Mac: with image `workspace` the full cycle passed (M0-011b), but with the registered tag 2026.12.18-2842901c91ad the start answered 200 {state: running} and the machine never came online: the hub passed the tag to the Workspace DO unchanged, the container runtime refused it after start() returned ("Image reference must be digest-pinned"), and nothing waited for that, so the RPC answered ok. PR fix/runner-registered-image: the hub resolves a registered tag (or the default) to its digest, the Workspace Worker starts the image-map reference pinned at that digest (the runtime only starts registry images prepared for its container application at deploy, so deploy-workspace adds the digests in the repo variable WORKSPACE_IMAGE_DIGESTS to the map), refuses what it cannot resolve with 400, and a start waits for the container to come up or fail.'
+    howto: 'From your Mac, signed in with `sm ui login` as an org owner or admin (or with SM_SESSION_TOKEN set, on any OS): `HUB=<hub URL> scripts/live-hub-check.sh` with IMAGE unset (the org''s default version) or set to a registered tag. PASS means the start answered 200 and the machine came online with kind sandbox; the script then also checks sleep, wake and stop. docs/spikes/sandbox-lifecycle.md (Live hub check).'
 
   - id: M1A-017
     title: 'E2E on the deployed preview env: claude-agent-acp in a sandbox with outbound-handler key injection, driven through the hub'

@@ -177,7 +177,8 @@ fn version_json(row: &Row) -> Result<Value, DbError> {
     }))
 }
 
-async fn find(db: &impl Db, org_id: &str, tag: &str) -> Result<Option<Value>, ApiError> {
+/// The org's version `tag`, if it has one.
+pub async fn find(db: &impl Db, org_id: &str, tag: &str) -> Result<Option<Value>, ApiError> {
     let rows = db
         .query(
             &format!("SELECT {COLUMNS} FROM image_versions WHERE org_id = ? AND tag = ?"),

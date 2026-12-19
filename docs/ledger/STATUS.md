@@ -2,7 +2,7 @@
 
 _Rewritten by `scripts/ledger-status.py` on every ledger commit._
 
-done 294/354 (60 dropped) · in-flight M2-003g, UX-001, UX-002, UX-003, UX-005, M7-016, UX-004 · blocked 9 (human: M0-011b, M0-014, M0-020, M1A-016b, M2B-020, M6-002, M2-003h, M7-005a) · attempts 179/400
+done 295/354 (60 dropped) · in-flight M2-003g, UX-001, UX-002, UX-003, UX-005, M7-016, UX-004 · blocked 8 (human: M0-014, M0-020, M1A-016b, M2B-020, M6-002, M2-003h, M7-005a) · attempts 179/400
 
 ## Per phase
 
@@ -12,7 +12,7 @@ done 294/354 (60 dropped) · in-flight M2-003g, UX-001, UX-002, UX-003, UX-005, 
 | P1 | 37 | 37 | 0 |
 | P2 | 81 | 78 | 0 |
 | P3 | 69 | 68 | 1 |
-| P4 | 86 | 56 | 6 |
+| P4 | 86 | 57 | 6 |
 | P5 | 36 | 28 | 0 |
 | P6 | 28 | 14 | 0 |
 | P7 | 5 | 1 | 0 |
@@ -35,7 +35,6 @@ done 294/354 (60 dropped) · in-flight M2-003g, UX-001, UX-002, UX-003, UX-005, 
 
 | Item | Owner | Lane | Status | Title |
 | ---- | ----- | ---- | ------ | ----- |
-| M0-011b | human | rust | blocked | Live check: after a wake the sandbox runner resumes its tunnel with its resume token and its machine goes online again |
 | M0-013 | leader | rust | todo | Sandbox spike: outbound-handler credential injection (api.anthropic.com, api.github.com), enableInternet false allowlist, denied-host log |
 | M0-020 | human | rust | blocked | Add a model API key to Cloudflare Secrets Store |
 | M1A-010 | worker | rust | todo | Workspace DO lifecycle: keep running during turns and pending approvals, idle → backup → stop, wake → restore → runner reattach |
@@ -111,10 +110,9 @@ done 294/354 (60 dropped) · in-flight M2-003g, UX-001, UX-002, UX-003, UX-005, 
 
 | Item | Phase | Needed |
 | ---- | ----- | ------ |
-| M0-011b | P4 | Run from your Mac (one run covers M1A-016b too; about 5 minutes of standard-2 container time). HUB is the repo variable HUB_URL. Keep every token in a shell variable and never print or paste it. 1) Owner session: if the hub has never been set up, POST $HUB/v1/auth/bootstrap with header authorization: Bearer <your BOOTSTRAP_OWNER_TOKEN> and body {"org_name":"Howlerops","user_name":"Jacob"}; the answer's token is your owner session (it works once; a 409 means it was done before, so use the owner session from then). 2) Start: POST $HUB/v1/workspaces/ws-live-1/runner with authorization: Bearer <session> and body {"image":"workspace","instance":"standard-2","sleep_after_ms":60000}; note machine_id and that the answer holds no credential. 3) Online: poll GET $HUB/v1/machines every 5 s for up to 3 minutes until that machine shows kind sandbox and presence.state online (M1A-016b). 4) Sleep: send nothing; within about 2 minutes its presence goes offline. 5) Wake: POST $HUB/v1/workspaces/ws-live-1/runner/wake (no body); poll GET /v1/machines until it is online again, which shows the runner kept its resume token across the sleep (M0-011b). 6) Stop: DELETE $HUB/v1/workspaces/ws-live-1/runner; the answer revokes the credential and the machine goes offline. Report the times for steps 3 to 5 and any error answer. |
 | M0-014 | P6 | Add TS_AUTHKEY (ephemeral, pre-authorized Tailscale key) and WG_TEST_PEER (a WireGuard peer config with a public hostname endpoint) as environment secrets; restart the session. |
 | M0-020 | P4 | Cloudflare dashboard → Secrets Store (account level) → create a store if there is none → Create secret: a name such as ANTHROPIC_API_KEY, the value = your model API key (e.g. Anthropic), scope Workers. Tell the leader only the secret name and the store id. Never paste the key into chat. The Workspace DO outbound handler injects it for api.anthropic.com (plan §4.3); it never enters a sandbox. |
-| M1A-016b | P4 | Covered by the M0-011b run from your Mac (step 3). |
+| M1A-016b | P4 | From your Mac, signed in with `sm ui login` as an org owner or admin (or with SM_SESSION_TOKEN set, on any OS): `HUB=<hub URL> scripts/live-hub-check.sh` with IMAGE unset (the org's default version) or set to a registered tag. PASS means the start answered 200 and the machine came online with kind sandbox; the script then also checks sleep, wake and stop. docs/spikes/sandbox-lifecycle.md (Live hub check). |
 | M2B-006b | P2 | On a machine with goose installed (github.com/block/goose releases), run `goose --version` and start `goose acp`, send one ACP initialize line ({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}) and paste the first reply line. The leader could not run a downloaded goose binary here (permission check). The other five harnesses answered initialize in M2B-006a; session/new with a real login is covered by the real-device check M2B-020. |
 | M2B-020 | P2 | After the hub is deployed (M2-015d): install sm and omp on your laptop (`sm setup`), run `sm login` and approve it on your phone, run `sm rc` in a real repo and start omp in a Herdr pane. On your phone, open the session in the Herdr app and in the hub page, answer one approval from the push notification, close the laptop lid and reopen. Note any gaps. |
 | M6-002 | P7 | Create a Cloudflare API token scoped to the promotion target account (it may be a different account from the hub's): Account → Workers Scripts Edit, Containers Edit (or "Cloudchamber"), Workers R2 Storage Edit and D1 Edit if the promoted service uses them; Zone → Workers Routes Edit only for a custom domain. Enter it in the app's org settings (stored encrypted, M2-002). Record its scopes (no secret) in docs/ops/deploy-tokens.md. Never paste it into chat. |
